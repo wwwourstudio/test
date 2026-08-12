@@ -1,0 +1,6 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "installCommand": "cd 3d-lawyer-website-spline-desig && npm ci",
+  "buildCommand": "cd 3d-lawyer-website-spline-desig && npm run build",
+  "outputDirectory": "3d-lawyer-website-spline-desig/dist"
+}
