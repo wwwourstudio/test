@@ -1,15 +1,29 @@
 import * as THREE from 'three';
 
 const canvas = document.getElementById('bg-canvas');
+if (!canvas) {
+  throw new Error('scene.js: expected a <canvas id="bg-canvas"> element in the document.');
+}
+
 const scene = new THREE.Scene();
 scene.fog = new THREE.FogExp2(0x0b0c0f, 0.045);
 
+// Framing constants, shared by the initial placement and the scroll animation
+// below so the two can't drift apart. The monument's highest point (the scale
+// finial) sits at roughly y = 3.6, which the previous 9-unit distance cropped.
+const CAM_BASE_Y = 1.6;
+const CAM_BASE_Z = 11;
+const CAM_SCROLL_Y = 2.5;  // rise over a full scroll
+const CAM_SCROLL_Z = -6;   // approach over a full scroll
+const CAM_TARGET_Y = 0.9;
+
 const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
-camera.position.set(0, 1.2, 9);
+camera.position.set(0, CAM_BASE_Y, CAM_BASE_Z);
+camera.lookAt(0, CAM_TARGET_Y, 0);
 
 const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -29,6 +43,9 @@ keyLight.shadow.camera.top = 10;
 keyLight.shadow.camera.bottom = -10;
 keyLight.shadow.bias = -0.001;
 keyLight.shadow.normalBias = 0.02;
+// The shadow camera's projection is built at construction time, so the frustum
+// bounds above have no effect until it is recomputed.
+keyLight.shadow.camera.updateProjectionMatrix();
 scene.add(keyLight);
 
 const rimLight = new THREE.DirectionalLight(0xc9a24b, 1.1);
@@ -43,6 +60,10 @@ scene.add(fillLight);
 const marbleMat = new THREE.MeshStandardMaterial({ color: 0x1c1f26, roughness: 0.35, metalness: 0.15 });
 const marbleDarkMat = new THREE.MeshStandardMaterial({ color: 0x111318, roughness: 0.4, metalness: 0.1 });
 const goldMat = new THREE.MeshStandardMaterial({ color: 0xc9a24b, roughness: 0.28, metalness: 0.85 });
+// The scale dishes are open-ended cones, so their inner wall needs back faces.
+const goldMatDoubleSided = new THREE.MeshStandardMaterial({
+  color: 0xc9a24b, roughness: 0.28, metalness: 0.85, side: THREE.DoubleSide
+});
 
 // Group for parallax
 const rig = new THREE.Group();
@@ -130,11 +151,10 @@ function createPan(xOffset, name) {
   const panGroup = new THREE.Group();
   panGroup.name = name;
 
-  const chainMat = goldMat;
   const chainPositions = [-0.28, 0.28];
   chainPositions.forEach((cx, idx) => {
     const chainGeo = new THREE.CylinderGeometry(0.012, 0.012, 0.55, 6);
-    const chain = new THREE.Mesh(chainGeo, chainMat);
+    const chain = new THREE.Mesh(chainGeo, goldMat);
     chain.position.set(cx * 0.35, -0.28, 0);
     chain.name = `${name}_chain_${idx}`;
     panGroup.add(chain);
@@ -142,7 +162,7 @@ function createPan(xOffset, name) {
 
   const panGeo = new THREE.CylinderGeometry(0.32, 0.26, 0.06, 24, 1, true);
   panGeo.rotateX(Math.PI);
-  const pan = new THREE.Mesh(panGeo, goldMat);
+  const pan = new THREE.Mesh(panGeo, goldMatDoubleSided);
   pan.position.y = -0.56;
   pan.castShadow = true;
   pan.name = `${name}_dish`;
@@ -164,8 +184,8 @@ const rightPan = createPan(0.95, 'rightPan');
 scalesGroup.add(leftPan);
 scalesGroup.add(rightPan);
 
-// Side monument slabs (E / G motif echoing a firm crest, subtle)
-function createSlab(x, z, letter, name) {
+// Side monument slabs flanking the column
+function createSlab(x, z, name) {
   const slabGroup = new THREE.Group();
   slabGroup.name = name;
 
@@ -187,8 +207,8 @@ function createSlab(x, z, letter, name) {
   return slabGroup;
 }
 
-const slabLeft = createSlab(-3.4, -1.5, 'E', 'slabLeft');
-const slabRight = createSlab(3.4, -1.5, 'G', 'slabRight');
+const slabLeft = createSlab(-3.4, -1.5, 'slabLeft');
+const slabRight = createSlab(3.4, -1.5, 'slabRight');
 rig.add(slabLeft);
 rig.add(slabRight);
 
@@ -207,44 +227,47 @@ const particles = new THREE.Points(particleGeo, particleMat);
 particles.name = 'particles';
 rig.add(particles);
 
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
 // Interaction: mouse parallax
-let mouseX = 0, mouseY = 0;
 let targetRotY = 0, targetRotX = 0;
 window.addEventListener('mousemove', (e) => {
-  mouseX = (e.clientX / window.innerWidth) * 2 - 1;
-  mouseY = (e.clientY / window.innerHeight) * 2 - 1;
+  if (reducedMotion.matches) return;
+  const mouseX = (e.clientX / window.innerWidth) * 2 - 1;
+  const mouseY = (e.clientY / window.innerHeight) * 2 - 1;
   targetRotY = mouseX * 0.25;
   targetRotX = mouseY * 0.08;
-});
+}, { passive: true });
 
 // Scroll-driven camera movement
 let scrollProgress = 0;
 function updateScroll() {
-  const maxScroll = document.body.scrollHeight - window.innerHeight;
-  scrollProgress = maxScroll > 0 ? window.scrollY / maxScroll : 0;
+  const maxScroll = document.documentElement.scrollHeight - window.innerHeight;
+  scrollProgress = maxScroll > 0 ? Math.min(window.scrollY / maxScroll, 1) : 0;
 }
-window.addEventListener('scroll', updateScroll);
+window.addEventListener('scroll', updateScroll, { passive: true });
 updateScroll();
 
 const clock = new THREE.Clock();
 
 function animate() {
-  const elapsed = clock.getElapsedTime();
+  const elapsed = reducedMotion.matches ? 0 : clock.getElapsedTime();
 
   rig.rotation.y += (targetRotY - rig.rotation.y) * 0.04;
   rig.rotation.x += (targetRotX - rig.rotation.x) * 0.04;
 
-  scalesGroup.rotation.z = Math.sin(elapsed * 0.6) * 0.03;
-  leftPan.position.y = 1.65 + Math.sin(elapsed * 0.6) * 0.025;
-  rightPan.position.y = 1.65 - Math.sin(elapsed * 0.6) * 0.025;
+  const sway = Math.sin(elapsed * 0.6);
+  scalesGroup.rotation.z = sway * 0.03;
+  leftPan.position.y = 1.65 + sway * 0.025;
+  rightPan.position.y = 1.65 - sway * 0.025;
 
   particles.rotation.y = elapsed * 0.02;
 
-  const camZ = 9 - scrollProgress * 6;
-  const camY = 1.2 + scrollProgress * 2.5;
+  const camZ = CAM_BASE_Z + scrollProgress * CAM_SCROLL_Z;
+  const camY = CAM_BASE_Y + scrollProgress * CAM_SCROLL_Y;
   camera.position.z += (camZ - camera.position.z) * 0.06;
   camera.position.y += (camY - camera.position.y) * 0.06;
-  camera.lookAt(0, 0, 0);
+  camera.lookAt(0, CAM_TARGET_Y, 0);
 
   const heroOpacity = Math.max(0, 1 - scrollProgress * 2.2);
   canvas.style.opacity = heroOpacity.toFixed(3);
@@ -256,5 +279,9 @@ renderer.setAnimationLoop(animate);
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setSize(window.innerWidth, window.innerHeight);
+  // Page height and viewport height both change on resize, so the scroll
+  // progress the camera is driven by has to be recomputed.
+  updateScroll();
 });
